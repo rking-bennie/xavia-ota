@@ -56,15 +56,26 @@ export class GCSStorage implements StorageInterface {
     return file;
   }
 
+  // GCS matches `prefix` as a raw string, so `updates/4.0.1` would also match
+  // `updates/4.0.12/...`. A directory must always be addressed with a trailing slash.
+  private static asDirectoryPrefix(directory: string): string {
+    return directory.endsWith('/') ? directory : `${directory}/`;
+  }
+
   async fileExists(path: string): Promise<boolean> {
-    const [files] = await this.storage.bucket(this.bucketName).getFiles({
-      prefix: path,
+    const bucket = this.storage.bucket(this.bucketName);
+
+    const [isFile] = await bucket.file(path).exists();
+    if (isFile) {
+      return true;
+    }
+
+    // Not an object, so it exists only if it is a directory that contains objects.
+    const [children] = await bucket.getFiles({
+      prefix: GCSStorage.asDirectoryPrefix(path),
+      maxResults: 1,
     });
-
-    const pathParts = path.split('/');
-    const requestedFile = pathParts[pathParts.length - 1];
-
-    return files.some((file: any) => file.name.includes(requestedFile));
+    return children.length > 0;
   }
 
   async listFiles(directory: string): Promise<
@@ -76,19 +87,27 @@ export class GCSStorage implements StorageInterface {
     }[]
   > {
     // GCS returns file names as fully qualified paths
+    const prefix = GCSStorage.asDirectoryPrefix(directory);
     const [files] = await this.storage.bucket(this.bucketName).getFiles({
-      prefix: directory,
+      prefix,
+      // Direct children only, like the local and Supabase storages.
+      delimiter: '/',
     });
 
-    return files.map((file: any) => ({
-      // remove directory path from the file name in result
-      name: file.name.split('/').pop(),
-      updated_at: file.metadata.updated,
-      created_at: file.metadata.timeCreated,
-      metadata: {
-        size: file.metadata.size,
-        mimetype: file.metadata.contentType,
-      },
-    }));
+    return (
+      files
+        // Skip the zero-byte placeholder object some tools create for the directory itself.
+        .filter((file: any) => file.name !== prefix)
+        .map((file: any) => ({
+          // remove directory path from the file name in result
+          name: file.name.split('/').pop(),
+          updated_at: file.metadata.updated,
+          created_at: file.metadata.timeCreated,
+          metadata: {
+            size: file.metadata.size,
+            mimetype: file.metadata.contentType,
+          },
+        }))
+    );
   }
 }
